@@ -1,24 +1,28 @@
-# Settings.py
 import os
 import sys
 import json
 import ssl
 import re
-import tkinter as tk
+import ctypes
 import urllib.request
 import subprocess
 import webbrowser
 from pathlib import Path
-import customtkinter as ctk
-from tkinter import messagebox
-from PIL import Image, ImageDraw
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPainter, QColor, QPen, QPixmap, QImage, QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QPushButton, QFrame, QMessageBox
+)
 
 APP_NAME = "DeepSeek"
 APPDATA = Path(os.getenv("APPDATA", "")) / APP_NAME
 SETTINGS_DIR = APPDATA / "Settings"
 SETTINGS_PATH = SETTINGS_DIR / "Settings.json"
 
-# 你提供的 GitHub SVG 源码
+SERVER_NAME = "DeepSeekSettingsSingleInstance"
 GITHUB_SVG = '''<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
 <path fill-rule="evenodd" clip-rule="evenodd" d="M16 0C7.16 0 0 7.16 0 16C0 23.08 4.58 29.06 10.94 31.18C11.74 31.32 12.04 30.84 12.04 30.42C12.04 30.04 12.02 28.78 12.02 27.44C8 28.18 6.96 26.46 6.64 25.56C6.46 25.1 5.68 23.68 5 23.3C4.44 23 3.64 22.26 4.98 22.24C6.24 22.22 7.14 23.4 7.44 23.88C8.88 26.3 11.18 25.62 12.1 25.2C12.24 24.16 12.66 23.46 13.12 23.06C9.56 22.66 5.84 21.28 5.84 15.16C5.84 13.42 6.46 11.98 7.48 10.86C7.32 10.46 6.76 8.82 7.64 6.62C7.64 6.62 8.98 6.2 12.04 8.26C13.32 7.9 14.68 7.72 16.04 7.72C17.4 7.72 18.76 7.9 20.04 8.26C23.1 6.18 24.44 6.62 24.44 6.62C25.32 8.82 24.76 10.46 24.6 10.86C25.62 11.98 26.24 13.4 26.24 15.16C26.24 21.3 22.5 22.66 18.94 23.06C19.52 23.56 20.02 24.52 20.02 26.02C20.02 28.16 20 29.88 20 30.42C20 30.84 20.3 31.34 21.1 31.18C27.42 29.06 32 23.06 32 16C32 7.16 24.84 0 16 0V0Z" fill="#24292E"/>
 </svg>'''
@@ -30,6 +34,13 @@ def resource_path(rel):
     else:
         base = Path(__file__).parent
     return base / rel
+
+
+def app_icon():
+    icon_file = resource_path("icon/icon.ico")
+    if icon_file.exists():
+        return QIcon(str(icon_file))
+    return QIcon()
 
 
 def load_theme():
@@ -47,7 +58,7 @@ def save_theme(theme):
     try:
         SETTINGS_PATH.write_text(json.dumps({"theme": theme}), encoding="utf-8")
     except Exception as e:
-        messagebox.showerror("保存失败", str(e))
+        QMessageBox.critical(None, "保存失败", str(e))
 
 
 def open_with_browser(url):
@@ -60,8 +71,6 @@ def open_with_browser(url):
             pass
     webbrowser.open(url)
 
-
-# ---------- 纯 Python SVG path 解析与绘制（无 base64，无 cairosvg） ----------
 
 def _tokenize_path(d):
     return re.findall(r'[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?', d)
@@ -111,71 +120,39 @@ def parse_svg_path_to_polygons(d):
             if current_poly:
                 polygons.append(current_poly)
             current_poly = [(x, y)]
-            cur = (x, y)
-            start = cur
-            cmd = 'L'
+            cur = (x, y); start = cur; cmd = 'L'
         elif cmd == 'm':
-            x, y = num(), num()
-            x += cur[0]; y += cur[1]
+            x, y = num(), num(); x += cur[0]; y += cur[1]
             if current_poly:
                 polygons.append(current_poly)
             current_poly = [(x, y)]
-            cur = (x, y)
-            start = cur
-            cmd = 'l'
+            cur = (x, y); start = cur; cmd = 'l'
         elif cmd == 'L':
-            x, y = num(), num()
-            cur = (x, y)
-            current_poly.append(cur)
+            x, y = num(), num(); cur = (x, y); current_poly.append(cur)
         elif cmd == 'l':
-            x, y = num(), num()
-            cur = (cur[0] + x, cur[1] + y)
-            current_poly.append(cur)
+            x, y = num(), num(); cur = (cur[0] + x, cur[1] + y); current_poly.append(cur)
         elif cmd == 'C':
             x1, y1, x2, y2, x, y = num(), num(), num(), num(), num(), num()
-            pts = _sample_cubic(cur, (x1, y1), (x2, y2), (x, y), steps=12)
-            current_poly.extend(pts)
-            cur = (x, y)
+            current_poly.extend(_sample_cubic(cur, (x1, y1), (x2, y2), (x, y), steps=12)); cur = (x, y)
         elif cmd == 'c':
             x1, y1, x2, y2, x, y = num(), num(), num(), num(), num(), num()
-            p1 = (cur[0] + x1, cur[1] + y1)
-            p2 = (cur[0] + x2, cur[1] + y2)
-            p3 = (cur[0] + x, cur[1] + y)
-            pts = _sample_cubic(cur, p1, p2, p3, steps=12)
-            current_poly.extend(pts)
-            cur = p3
+            p1 = (cur[0] + x1, cur[1] + y1); p2 = (cur[0] + x2, cur[1] + y2); p3 = (cur[0] + x, cur[1] + y)
+            current_poly.extend(_sample_cubic(cur, p1, p2, p3, steps=12)); cur = p3
         elif cmd == 'V':
-            y = num()
-            cur = (cur[0], y)
-            current_poly.append(cur)
+            y = num(); cur = (cur[0], y); current_poly.append(cur)
         elif cmd == 'v':
-            y = num()
-            cur = (cur[0], cur[1] + y)
-            current_poly.append(cur)
+            y = num(); cur = (cur[0], cur[1] + y); current_poly.append(cur)
         elif cmd == 'H':
-            x = num()
-            cur = (x, cur[1])
-            current_poly.append(cur)
+            x = num(); cur = (x, cur[1]); current_poly.append(cur)
         elif cmd == 'h':
-            x = num()
-            cur = (cur[0] + x, cur[1])
-            current_poly.append(cur)
+            x = num(); cur = (cur[0] + x, cur[1]); current_poly.append(cur)
         elif cmd == 'S':
             x2, y2, x, y = num(), num(), num(), num()
-            p0 = cur
-            p1 = (cur[0], cur[1])
-            pts = _sample_cubic(p0, p1, (x2, y2), (x, y), steps=12)
-            current_poly.extend(pts)
-            cur = (x, y)
+            current_poly.extend(_sample_cubic(cur, (cur[0], cur[1]), (x2, y2), (x, y), steps=12)); cur = (x, y)
         elif cmd == 's':
             x2, y2, x, y = num(), num(), num(), num()
-            p0 = cur
-            p1 = (cur[0], cur[1])
-            p2 = (cur[0] + x2, cur[1] + y2)
-            p3 = (cur[0] + x, cur[1] + y)
-            pts = _sample_cubic(p0, p1, p2, p3, steps=12)
-            current_poly.extend(pts)
-            cur = p3
+            p2 = (cur[0] + x2, cur[1] + y2); p3 = (cur[0] + x, cur[1] + y)
+            current_poly.extend(_sample_cubic(cur, (cur[0], cur[1]), p2, p3, steps=12)); cur = p3
         else:
             while i < len(tokens) and not re.match(r'[A-Za-z]', tokens[i]):
                 i += 1
@@ -185,178 +162,257 @@ def parse_svg_path_to_polygons(d):
     return polygons
 
 
-def render_svg_to_image(svg_str, size=20):
+def render_svg_to_pixmap(svg_str, size=20):
+    from PIL import Image, ImageDraw
+
     m = re.search(r'd="([^"]+)"', svg_str)
     if not m:
-        return Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = m.group(1)
+        return QPixmap()
 
-    polygons = parse_svg_path_to_polygons(d)
-
+    polygons = parse_svg_path_to_polygons(m.group(1))
     scale = 4
     S = size * scale
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    def sx(x):
-        return x / 32.0 * S
-
-    def sy(y):
-        return y / 32.0 * S
+    def sx(x): return x / 32.0 * S
+    def sy(y): return y / 32.0 * S
 
     for poly in polygons:
         if len(poly) >= 3:
-            pts = [(sx(x), sy(y)) for x, y in poly]
-            draw.polygon(pts, fill=(36, 41, 46, 255))
+            draw.polygon([(sx(x), sy(y)) for x, y in poly], fill=(36, 41, 46, 255))
 
-    return img.resize((size, size), Image.LANCZOS)
-
-
-# ---------- 开关 ----------
-
-class ToggleSwitch(tk.Canvas):
-    def __init__(self, master, value=False, command=None, bg="#ffffff"):
-        super().__init__(
-            master,
-            width=50,
-            height=28,
-            highlightthickness=0,
-            bd=0,
-            bg=bg,
-            cursor="hand2"
-        )
-        self.value = bool(value)
-        self.command = command
-        self._draw_switch()
-        self.bind("<Button-1>", self._toggle)
-
-    def _draw_switch(self):
-        self.delete("all")
-        w, h = 50, 28
-        r = h / 2
-        bg = "#5B9BFF" if self.value else "#E5E6EB"
-        self.create_oval(0, 0, h, h, fill=bg, outline=bg)
-        self.create_oval(w - h, 0, w, h, fill=bg, outline=bg)
-        self.create_rectangle(r, 0, w - r, h, fill=bg, outline=bg)
-        pad = 2
-        x0 = w - h + pad if self.value else pad
-        self.create_oval(
-            x0, pad, x0 + h - 2 * pad, h - pad,
-            fill="#FFFFFF", outline="#D0D3D8"
-        )
-
-    def _toggle(self, _event=None):
-        self.value = not self.value
-        self._draw_switch()
-        if self.command:
-            self.command(self.value)
+    img = img.resize((size, size), Image.LANCZOS)
+    data = img.tobytes("raw", "RGBA")
+    qimage = QImage(data, img.width, img.height, QImage.Format_RGBA8888)
+    return QPixmap.fromImage(qimage.copy())
 
 
-class SettingsApp(ctk.CTk):
+class ToggleSwitch(QWidget):
+    def __init__(self, checked=False, on_change=None, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(50, 28)
+        self.checked = bool(checked)
+        self.on_change = on_change
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, e):
+        self.checked = not self.checked
+        self.update()
+        if self.on_change:
+            self.on_change(self.checked)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        bg = QColor("#5B9BFF") if self.checked else QColor("#E5E6EB")
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(0, 0, 50, 28, 14, 14)
+
+        p.setBrush(QColor("#FFFFFF"))
+        p.setPen(QPen(QColor("#D0D3D8"), 1))
+        x = 24 if self.checked else 2
+        p.drawEllipse(x, 2, 24, 24)
+
+
+class ClickableRow(QFrame):
+    def __init__(self, text, on_click, parent=None):
+        super().__init__(parent)
+        self.on_click = on_click
+        self.setCursor(Qt.PointingHandCursor)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 12, 0, 12)
+        lay.setSpacing(0)
+
+        self.lbl = QLabel(text)
+        self.lbl.setStyleSheet("font: 11px 'Microsoft YaHei UI'; color: #1f2329;")
+        self.arrow = QLabel(">")
+        self.arrow.setStyleSheet("font: 13px 'Microsoft YaHei UI'; color: #8f959e;")
+
+        lay.addWidget(self.lbl)
+        lay.addStretch()
+        lay.addWidget(self.arrow)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.on_click:
+            self.on_click()
+
+
+class SettingsWindow(QWidget):
+    W, H, R = 560, 460, 24
+
     def __init__(self):
         super().__init__()
-        ctk.set_appearance_mode("light")
-        self.title("DeepSeek 设置")
-        self.geometry("460x420")
-        self.resizable(False, False)
-        self.configure(fg_color="#ffffff")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFixedSize(self.W, self.H)
+        self.setWindowIcon(app_icon())
 
-        # 设置左上角图标：同目录 icon/icon.ico
-        icon_file = resource_path("icon/icon.ico")
-        if icon_file.exists():
-            try:
-                self.iconbitmap(str(icon_file))
-            except Exception:
-                try:
-                    self.iconbitmap(default=str(icon_file))
-                except Exception:
-                    pass
-
+        self._drag_pos = None
         self.theme = load_theme()
-        self._build_ui()
 
-    def _build_ui(self):
-        title = ctk.CTkLabel(
-            self, text="设置", font=("Microsoft YaHei UI", 18, "bold"), text_color="#1f2329"
-        )
-        title.pack(anchor="w", padx=24, pady=(20, 8))
+        self.shell = QFrame(self)
+        self.shell.setGeometry(0, 0, self.W, self.H)
+        self.shell.setObjectName("shell")
+        self.shell.setStyleSheet("""
+            QFrame#shell {
+                background: #FFFFFF;
+                border: 2px solid #D0D5DD;
+                border-radius: 24px;
+            }
+        """)
 
-        card = ctk.CTkFrame(
-            self, fg_color="#ffffff", border_width=1, border_color="#e5e6eb", corner_radius=8
-        )
-        card.pack(fill="x", padx=24, pady=(4, 0))
+        layout = QVBoxLayout(self.shell)
+        layout.setContentsMargins(28, 18, 28, 16)
+        layout.setSpacing(0)
 
-        # 第一行：切换 macOS 主题
-        row1 = ctk.CTkFrame(card, fg_color="#ffffff")
-        row1.pack(fill="x", padx=16, pady=14)
-        ctk.CTkLabel(
-            row1, text="切换 macOS 主题", font=("Microsoft YaHei UI", 11), text_color="#1f2329"
-        ).pack(side="left")
+        title_bar = QHBoxLayout()
+        title_bar.setContentsMargins(0, 0, 0, 0)
+
+        title = QLabel("系统设置")
+        title.setStyleSheet("font: 600 16px 'Microsoft YaHei UI'; color: #1f2329;")
+        title_bar.addWidget(title)
+        title_bar.addStretch()
+
+        close_btn = QPushButton("×")
+        close_btn.setFixedSize(36, 36)
+        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setStyleSheet("""
+            QPushButton {
+                border: none;
+                background: transparent;
+                font: 18px 'Microsoft YaHei UI';
+                color: #1f2329;
+                border-radius: 8px;
+            }
+            QPushButton:hover { background: #F0F1F3; }
+        """)
+        close_btn.clicked.connect(self.close)
+        title_bar.addWidget(close_btn)
+        layout.addLayout(title_bar)
+
+        layout.addSpacing(10)
+
+        card = QFrame()
+        card.setObjectName("card")
+        card.setStyleSheet("""
+            QFrame#card {
+                background: #FFFFFF;
+                border: 1px solid #E5E6EB;
+                border-radius: 14px;
+            }
+        """)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 8, 18, 8)
+        card_layout.setSpacing(0)
+
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(0, 10, 0, 10)
+        row1.setSpacing(0)
+        lbl1 = QLabel("切换 macOS 主题")
+        lbl1.setStyleSheet("font: 11px 'Microsoft YaHei UI'; color: #1f2329;")
+        row1.addWidget(lbl1)
+        row1.addStretch()
         self.switch = ToggleSwitch(
-            row1, value=(self.theme == "macos"), command=self.on_theme_toggle, bg="#ffffff"
+            checked=(self.theme == "macos"),
+            on_change=self.on_theme_toggle
         )
-        self.switch.pack(side="right")
+        row1.addWidget(self.switch)
+        card_layout.addLayout(row1)
 
-        ctk.CTkFrame(card, height=1, fg_color="#f0f1f3").pack(fill="x", padx=16)
+        card_layout.addWidget(self._divider())
+        card_layout.addWidget(ClickableRow("检查更新", self.on_check_update))
+        card_layout.addWidget(self._divider())
+        card_layout.addWidget(ClickableRow("下载 DeepSeek Harness", self.on_download_harness))
 
-        # 第二行：检查更新
-        row2 = ctk.CTkFrame(card, fg_color="#ffffff", cursor="hand2")
-        row2.pack(fill="x", padx=16, pady=12)
+        layout.addWidget(card)
+        layout.addStretch()
 
-        lbl2 = ctk.CTkLabel(
-            row2, text="检查更新",
-            font=("Microsoft YaHei UI", 11), text_color="#1f2329", cursor="hand2"
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(8)
+        footer.addStretch()
+
+        gh_pix = render_svg_to_pixmap(GITHUB_SVG, 20)
+        gh_btn = QLabel()
+        gh_btn.setPixmap(gh_pix)
+        gh_btn.setFixedSize(20, 20)
+        gh_btn.setCursor(Qt.PointingHandCursor)
+        gh_btn.mousePressEvent = lambda e: open_with_browser("https://github.com/Gle-Res")
+        footer.addWidget(gh_btn, 0, Qt.AlignVCenter)
+
+        copyright_lbl = QLabel("© 2026 Gle-Res")
+        copyright_lbl.setStyleSheet("font: 10px 'Microsoft YaHei UI'; color: #8f959e;")
+        footer.addWidget(copyright_lbl, 0, Qt.AlignVCenter)
+
+        footer.addStretch()
+        layout.addLayout(footer)
+
+        self._center()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            hwnd = int(self.winId())
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_APPWINDOW = 0x00040000
+            user32 = ctypes.windll.user32
+            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            style = (style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOZORDER = 0x0004
+            SWP_FRAMECHANGED = 0x0020
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
+        except Exception:
+            pass
+
+    def _divider(self):
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet("background: #F0F1F3; border: none;")
+        return line
+
+    def _center(self):
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(
+            screen.center().x() - self.width() // 2,
+            screen.center().y() - self.height() // 2,
         )
-        lbl2.pack(side="left")
 
-        arrow2 = ctk.CTkLabel(
-            row2, text=">", font=("Microsoft YaHei UI", 13),
-            text_color="#8f959e", cursor="hand2"
-        )
-        arrow2.pack(side="right")
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag_pos = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
 
-        for w in (row2, lbl2, arrow2):
-            w.bind("<Button-1>", lambda e: self.on_check_update())
+    def mouseMoveEvent(self, e):
+        if self._drag_pos and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag_pos)
 
-        ctk.CTkFrame(card, height=1, fg_color="#f0f1f3").pack(fill="x", padx=16)
+    def mouseReleaseEvent(self, e):
+        self._drag_pos = None
 
-        # 第三行：下载 DeepSeek Harness
-        row3 = ctk.CTkFrame(card, fg_color="#ffffff", cursor="hand2")
-        row3.pack(fill="x", padx=16, pady=12)
-
-        lbl3 = ctk.CTkLabel(
-            row3, text="下载 DeepSeek Harness",
-            font=("Microsoft YaHei UI", 11), text_color="#1f2329", cursor="hand2"
-        )
-        lbl3.pack(side="left")
-
-        arrow3 = ctk.CTkLabel(
-            row3, text=">", font=("Microsoft YaHei UI", 13),
-            text_color="#8f959e", cursor="hand2"
-        )
-        arrow3.pack(side="right")
-
-        for w in (row3, lbl3, arrow3):
-            w.bind("<Button-1>", lambda e: self.on_download_harness())
-
-        # 底部：GitHub 图标 + 版权
-        footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.pack(side="bottom", fill="x", padx=24, pady=16)
-
-        gh_img = render_svg_to_image(GITHUB_SVG, 20)
-        self.gh_photo = ctk.CTkImage(light_image=gh_img, size=(20, 20))
-        gh_label = ctk.CTkLabel(footer, image=self.gh_photo, text="", cursor="hand2")
-        gh_label.pack(side="left")
-        gh_label.bind("<Button-1>", lambda e: open_with_browser("https://github.com/Gle-Res"))
-
-        ctk.CTkLabel(
-            footer, text="© 2026 Gle-Res", font=("Microsoft YaHei UI", 10), text_color="#8f959e"
-        ).pack(side="left", padx=(8, 0))
+    def _msg(self, icon, title, text, buttons=QMessageBox.Ok):
+        box = QMessageBox(None)
+        box.setWindowIcon(app_icon())
+        box.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
+        box.setIcon(icon)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setStandardButtons(buttons)
+        res = box.exec()
+        if self.isVisible():
+            self.raise_()
+            self.activateWindow()
+        return res
 
     def on_theme_toggle(self, value):
         self.theme = "macos" if value else "windows"
         save_theme(self.theme)
-        messagebox.showinfo("提示", "主题已切换，刷新 DeepSeek 页面即可生效。")
+        self._msg(QMessageBox.Information, "提示", "主题已切换，刷新 DeepSeek 页面即可生效。")
 
     def on_check_update(self):
         try:
@@ -384,16 +440,18 @@ class SettingsApp(ctk.CTk):
             remote = data.get("version", "")
 
             if self._is_newer(remote, cur):
-                ans = messagebox.askyesno(
+                ans = self._msg(
+                    QMessageBox.Question,
                     "发现新版本",
                     f"发现新版本 {remote}\n当前版本：{cur}\n\n{data.get('intro', '')}\n\n是否前往 GitHub 下载？",
+                    QMessageBox.Yes | QMessageBox.No,
                 )
-                if ans:
+                if ans == QMessageBox.Yes:
                     open_with_browser(f"https://github.com/Gle-Res/DeepSeek/releases/tag/{remote}")
             else:
-                messagebox.showinfo("检查更新", f"当前已是最新版本（{cur}）")
+                self._msg(QMessageBox.Information, "检查更新", f"当前已是最新版本（{cur}）")
         except Exception as e:
-            messagebox.showerror("检查更新失败", str(e))
+            self._msg(QMessageBox.Critical, "检查更新失败", str(e))
 
     def _is_newer(self, a, b):
         pa = str(a).replace("v", "").split(".")
@@ -410,4 +468,37 @@ class SettingsApp(ctk.CTk):
 
 
 if __name__ == "__main__":
-    SettingsApp().mainloop()
+    app = QApplication(sys.argv)
+    app.setWindowIcon(app_icon())
+
+    # 单实例：先尝试连接已有服务
+    socket = QLocalSocket()
+    socket.connectToServer(SERVER_NAME)
+    if socket.waitForConnected(300):
+        # 通知已有实例把窗口提到前台
+        socket.write(b"show")
+        socket.flush()
+        socket.waitForBytesWritten(300)
+        socket.disconnectFromServer()
+        sys.exit(0)
+
+    # 没有已有实例，启动服务
+    server = QLocalServer()
+    QLocalServer.removeServer(SERVER_NAME)
+    server.listen(SERVER_NAME)
+
+    w = SettingsWindow()
+
+    def on_new_connection():
+        client = server.nextPendingConnection()
+        if client:
+            client.readAll()
+            client.disconnectFromServer()
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+    server.newConnection.connect(on_new_connection)
+
+    w.show()
+    sys.exit(app.exec())
