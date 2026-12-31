@@ -1,6 +1,6 @@
 # DeepSeek
 
-> 一个轻量、纯粹的 DeepSeek 桌面客户端包装器。基于 Electron 构建，提供原生 Windows 体验，内置一键下载DeepSeek Harness功能。
+> 一个 DeepSeek 桌面客户端。基于 Electron 构建，提供原生 Windows 体验
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)
@@ -26,10 +26,6 @@
 ### 🔒 隐私与安全
 - **屏蔽 F12 开发者调试**：禁用 `F12` 和 `Ctrl+Shift+I`，防止误触开发者工具。
 - **本地数据缓存**：网页缓存保存在系统用户目录下的 `AppData\Roaming\DeepSeek\Cache`。
-
-### 📦 一键下载 Harness
-- **右键菜单集成**：在网页任意位置右键，选择“下载 DeepSeek Harness”即可触发。
-- **GUI 下载器**：弹出图形化下载窗口，选择保存路径，文件名锁定为原生安装包名称，显示实时下载速度和进度，下载完成后自动运行安装包。
 
 - ---
 
